@@ -6,6 +6,9 @@ import org.springframework.data.domain.PageImpl;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.springframework.test.util.ReflectionTestUtils;
+import ru.practicum.ewm.stats.grpc.dashboard.RecommendedEventProto;
+import ru.practicum.statistics.client.grpc.RecommendationsGrpcClient;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import ru.practicum.common.dto.CategoryDto;
@@ -27,7 +30,6 @@ import ru.practicum.mainservice.events.mapper.EventMapper;
 import ru.practicum.mainservice.events.repository.EventRepository;
 import ru.practicum.mainservice.events.repository.EventRepositoryCustom;
 import ru.practicum.statistics.client.controller.StatsClient;
-import ru.practicum.statistics.client.exception.StatsServerUnavailable;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -64,6 +66,9 @@ class EventServiceImplTest {
 
     @Mock
     private RequestServiceClient requestServiceClient;
+
+    @Mock
+    private RecommendationsGrpcClient recommendationsClient;
 
     @InjectMocks
     private EventServiceImpl eventService;
@@ -143,7 +148,7 @@ class EventServiceImplTest {
         assertThat(result.getInitiator().getId()).isEqualTo(user.getId());
         assertThat(result.getInitiator().getName()).isEqualTo(user.getName());
         assertThat(result.getConfirmedRequests()).isEqualTo(0L);
-        assertThat(result.getViews()).isEqualTo(0L);
+        assertThat(result.getRating()).isEqualTo(0.0);
 
         assertThat(event.getInitiatorId()).isEqualTo(user.getId());
         assertThat(event.getCategoryId()).isEqualTo(category.getId());
@@ -249,6 +254,39 @@ class EventServiceImplTest {
     }
 
     @Test
+    void getPublicEvents_shouldSortFinalDtosByRatingBeforePagination() {
+        Event second = new Event();
+        second.setId(12L);
+        second.setCategoryId(category.getId());
+        second.setInitiatorId(user.getId());
+        second.setParticipantLimit(0);
+        second.setCreatedOn(event.getCreatedOn());
+        second.setEventDate(event.getEventDate());
+        second.setState(EventState.PUBLISHED);
+
+        EventShortDto firstDto = new EventShortDto();
+        firstDto.setId(event.getId());
+        EventShortDto secondDto = new EventShortDto();
+        secondDto.setId(second.getId());
+
+        when(repositoryCustom.findPublishedEvents(anyString(), any(), any(), any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(event, second)));
+        when(mapper.toShortDto(event)).thenReturn(firstDto);
+        when(mapper.toShortDto(second)).thenReturn(secondDto);
+        when(recommendationsClient.getInteractionsCount(List.of(11L, 12L))).thenReturn(List.of(
+                RecommendedEventProto.newBuilder().setEventId(11L).setScore(0.4).build(),
+                RecommendedEventProto.newBuilder().setEventId(12L).setScore(0.8).build()));
+        ReflectionTestUtils.setField(eventService, "recommendationsClient", recommendationsClient);
+
+        List<EventShortDto> result = eventService.getPublicEvents(new PublicEventQuery(null, null, null,
+                LocalDateTime.now().minusDays(1), LocalDateTime.now().plusYears(10),
+                false, "RATING", 0, 1));
+
+        assertThat(result).extracting(EventShortDto::getId).containsExactly(12L);
+        assertThat(result.get(0).getRating()).isEqualTo(0.8);
+    }
+
+    @Test
     void getPublicEvents_shouldSkipOrphanedHistoricalCategoriesWithoutLosingPagination() {
         Event orphaned = new Event();
         orphaned.setId(12L);
@@ -305,14 +343,12 @@ class EventServiceImplTest {
         event.setState(EventState.PUBLISHED);
         when(repository.findById(event.getId())).thenReturn(Optional.of(event));
         when(mapper.toFullDto(event)).thenReturn(fullDto);
-        when(statsClient.getStats(anyString(), anyString(), anyList(), eq(true)))
-                .thenThrow(new StatsServerUnavailable("Statistics service is temporarily unavailable"));
-
         EventFullDto result = eventService.getPublicEvent(event.getId());
 
-        assertThat(result.getViews()).isZero();
+        assertThat(result.getRating()).isZero();
         assertThat(result.getConfirmedRequests()).isZero();
         assertThat(result.getCategory()).isEqualTo(category);
         assertThat(result.getInitiator().getId()).isEqualTo(user.getId());
+        verifyNoInteractions(statsClient);
     }
 }
