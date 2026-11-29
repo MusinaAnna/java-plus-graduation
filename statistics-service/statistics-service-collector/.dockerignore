@@ -1,4 +1,4 @@
 *
 !Dockerfile
 !target/
-!target/stats-collector-*.jar
+!target/collector-*.jar

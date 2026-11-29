@@ -235,15 +235,20 @@ public class EventServiceImpl implements EventService {
         if (sortByViews) {
             events.sort(Comparator.comparingLong((Event event) -> viewsCounts.getOrDefault(event.getId(), 0L))
                     .reversed().thenComparing(Event::getId));
-        } else if (sortByRating) {
-            events.sort(Comparator.comparingDouble((Event event) -> ratings.getOrDefault(event.getId(), 0.0))
-                    .reversed().thenComparing(Event::getId));
         }
-        if (allCandidates) {
+        if (allCandidates && !sortByRating) {
             events = takePage(events, query.from(), query.size());
         }
-        return enrichShortEvents(events, confirmedCounts,
+        List<EventShortDto> result = enrichShortEvents(events, confirmedCounts,
                 resolved.categories(), resolved.users(), ratings);
+        if (sortByRating) {
+            result = result.stream()
+                    .sorted(Comparator.comparingDouble(EventShortDto::getRating).reversed()
+                            .thenComparing(EventShortDto::getId))
+                    .toList();
+            return takePage(result, query.from(), query.size());
+        }
+        return result;
     }
 
     private ResolvedEvents findPublicCandidates(PublicEventQuery query, LocalDateTime rangeStart,
@@ -418,7 +423,7 @@ public class EventServiceImpl implements EventService {
         }
     }
 
-    private List<Event> takePage(List<Event> events, int from, int size) {
+    private <T> List<T> takePage(List<T> events, int from, int size) {
         if (from >= events.size()) {
             return List.of();
         }

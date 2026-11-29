@@ -13,9 +13,14 @@ import ru.practicum.ewm.stats.avro.UserActionAvro;
 @Service
 public class SimilarityAggregationService {
 
+    private final ActionWeights actionWeights;
     private final Map<Long, Map<Long, Double>> weightsByEvent = new HashMap<>();
     private final Map<Long, Double> sumByEvent = new HashMap<>();
     private final Map<EventPair, Double> minimumSums = new HashMap<>();
+
+    public SimilarityAggregationService(ActionWeights actionWeights) {
+        this.actionWeights = actionWeights;
+    }
 
     public synchronized AggregationUpdate prepare(UserActionAvro action) {
         if (action.getUserId() <= 0 || action.getEventId() <= 0 || action.getTimestamp() == null) {
@@ -23,7 +28,7 @@ public class SimilarityAggregationService {
         }
         long eventId = action.getEventId();
         long userId = action.getUserId();
-        double weight = ActionWeights.weight(action.getActionType());
+        double weight = actionWeights.weight(action.getActionType());
         double oldWeight = weightsByEvent.getOrDefault(eventId, Map.of())
                 .getOrDefault(userId, 0.0);
         double newWeight = Math.max(oldWeight, weight);

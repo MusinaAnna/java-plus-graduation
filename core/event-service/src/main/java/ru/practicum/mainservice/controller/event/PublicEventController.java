@@ -25,6 +25,7 @@ import ru.practicum.statistics.client.grpc.UserActionGrpcClient;
 import ru.practicum.common.exception.ServiceUnavailableException;
 
 import static ru.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
+import static ru.practicum.mainservice.controller.api.event.EventHeaders.USER_ID;
 
 @Slf4j
 @RestController
@@ -59,10 +60,10 @@ public class PublicEventController implements PublicEventControllerApi {
     @Override
     public EventFullDto getEvent(
             @PathVariable Long id,
-            @RequestHeader("X-EWM-USER-ID") long userId) {
+            @RequestHeader(USER_ID) long userId) {
 
         if (userId <= 0) {
-            throw new BadRequestException("Invalid X-EWM-USER-ID header");
+            throw new BadRequestException("Invalid " + USER_ID + " header");
         }
 
         EventFullDto event = eventService.getPublicEvent(id);
@@ -77,7 +78,7 @@ public class PublicEventController implements PublicEventControllerApi {
 
     @GetMapping("/recommendations")
     public List<EventShortDto> getRecommendations(
-            @RequestHeader("X-EWM-USER-ID") Long userId,
+            @RequestHeader(USER_ID) Long userId,
             @RequestParam(defaultValue = "10") int size) {
 
         return eventService.getRecommendedEvents(userId, size);
@@ -87,7 +88,7 @@ public class PublicEventController implements PublicEventControllerApi {
     @ResponseStatus(HttpStatus.OK)
     public void likeEvent(
             @PathVariable Long id,
-            @RequestHeader("X-EWM-USER-ID") Long userId) {
+            @RequestHeader(USER_ID) Long userId) {
 
         eventService.likeEvent(userId, id);
     }

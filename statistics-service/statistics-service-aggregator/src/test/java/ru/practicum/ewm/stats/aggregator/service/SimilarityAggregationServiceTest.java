@@ -2,6 +2,7 @@ package ru.practicum.ewm.stats.aggregator.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Instant;
 import java.util.List;
@@ -13,7 +14,8 @@ import ru.practicum.ewm.stats.avro.UserActionAvro;
 
 class SimilarityAggregationServiceTest {
 
-    private final SimilarityAggregationService service = new SimilarityAggregationService();
+    private final ActionWeights actionWeights = new ActionWeights(0.4, 0.8, 1.0);
+    private final SimilarityAggregationService service = new SimilarityAggregationService(actionWeights);
 
     @Test
     void followsWeightedSimilarityExample() {
@@ -104,9 +106,22 @@ class SimilarityAggregationServiceTest {
 
     @Test
     void sharedActionWeightsHaveExpectedOrder() {
-        assertEquals(0.4, ActionWeights.weight(ActionTypeAvro.VIEW));
-        assertEquals(0.8, ActionWeights.weight(ActionTypeAvro.REGISTER));
-        assertEquals(1.0, ActionWeights.weight(ActionTypeAvro.LIKE));
+        assertEquals(0.4, actionWeights.weight(ActionTypeAvro.VIEW));
+        assertEquals(0.8, actionWeights.weight(ActionTypeAvro.REGISTER));
+        assertEquals(1.0, actionWeights.weight(ActionTypeAvro.LIKE));
+    }
+
+    @Test
+    void acceptsConfiguredWeightsWithoutChangingActionPrecedence() {
+        ActionWeights configured = new ActionWeights(0.2, 0.6, 0.9);
+        assertEquals(0.2, configured.weight(ActionTypeAvro.VIEW));
+        assertEquals(0.6, configured.weight(ActionTypeAvro.REGISTER));
+        assertEquals(0.9, configured.weight(ActionTypeAvro.LIKE));
+    }
+
+    @Test
+    void rejectsWeightsWithInvalidActionPrecedence() {
+        assertThrows(IllegalArgumentException.class, () -> new ActionWeights(0.9, 0.4, 1.0));
     }
 
     @Test
@@ -117,7 +132,7 @@ class SimilarityAggregationServiceTest {
         commit(1, 20, ActionTypeAvro.REGISTER);
         List<EventSimilarityAvro> original = commit(2, 20, ActionTypeAvro.LIKE);
 
-        SimilarityAggregationService restarted = new SimilarityAggregationService();
+        SimilarityAggregationService restarted = new SimilarityAggregationService(actionWeights);
         List<EventSimilarityAvro> latest = List.of();
         for (UserActionAvro item : List.of(
                 action(2, 20, ActionTypeAvro.LIKE),

@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static ru.practicum.common.config.JacksonConfig.DATE_TIME_FORMAT;
+import static ru.practicum.mainservice.controller.api.event.EventHeaders.USER_ID;
 
 /**
  * Публичное API для получения информации о событиях без авторизации.
@@ -55,5 +56,5 @@ public interface PublicEventControllerApi {
      * @return полная информация о событии
      */
     @GetMapping("/{id}")
-    EventFullDto getEvent(@PathVariable Long id, @RequestHeader("X-EWM-USER-ID") long userId);
+    EventFullDto getEvent(@PathVariable Long id, @RequestHeader(USER_ID) long userId);
 }

@@ -21,21 +21,12 @@ import ru.practicum.ewm.stats.avro.UserActionAvro;
 @Repository
 public class AnalyzerRepository {
 
-    private final JdbcTemplate jdbc;
-    private final NamedParameterJdbcTemplate namedJdbc;
+    private static final String PARAM_EVENTS = "events";
+    private static final String PARAM_CANDIDATES = "candidates";
+    private static final String PARAM_USER_ID = "userId";
+    private static final String PARAM_NEIGHBORS = "neighbors";
 
-    public AnalyzerRepository(JdbcTemplate jdbc, NamedParameterJdbcTemplate namedJdbc) {
-        this.jdbc = jdbc;
-        this.namedJdbc = namedJdbc;
-    }
-
-    @Transactional
-    public void upsertAction(UserActionAvro action) {
-        if (action.getUserId() <= 0 || action.getEventId() <= 0 || action.getTimestamp() == null) {
-            throw new IllegalArgumentException("Invalid user action");
-        }
-        double weight = ActionWeights.weight(action.getActionType());
-        jdbc.update("""
+    private static final String UPSERT_ACTION_SQL = """
                 INSERT INTO user_event_interactions
                     (user_id, event_id, max_weight, last_interaction_at)
                 VALUES (?, ?, ?, ?)
@@ -43,25 +34,8 @@ public class AnalyzerRepository {
                     max_weight = GREATEST(user_event_interactions.max_weight, EXCLUDED.max_weight),
                     last_interaction_at = GREATEST(
                         user_event_interactions.last_interaction_at, EXCLUDED.last_interaction_at)
-                """, action.getUserId(), action.getEventId(), weight,
-                Timestamp.from(action.getTimestamp()));
-    }
-
-    @Transactional
-    public void upsertSimilarity(EventSimilarityAvro similarity, long sourceOffset) {
-        if (sourceOffset < 0) {
-            throw new IllegalArgumentException("Kafka similarity offset must be non-negative");
-        }
-        if (similarity.getEventA() <= 0 || similarity.getEventB() <= 0
-                || similarity.getEventA() == similarity.getEventB()
-                || !Double.isFinite(similarity.getScore())
-                || similarity.getScore() < 0 || similarity.getScore() > 1
-                || similarity.getTimestamp() == null) {
-            throw new IllegalArgumentException("Invalid event similarity");
-        }
-        long eventA = Math.min(similarity.getEventA(), similarity.getEventB());
-        long eventB = Math.max(similarity.getEventA(), similarity.getEventB());
-        jdbc.update("""
+                """;
+    private static final String UPSERT_SIMILARITY_SQL = """
                 INSERT INTO event_similarities (event_a, event_b, score, updated_at, applied_offset)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (event_a, event_b) DO UPDATE SET
@@ -69,40 +43,21 @@ public class AnalyzerRepository {
                     updated_at = GREATEST(event_similarities.updated_at, EXCLUDED.updated_at),
                     applied_offset = EXCLUDED.applied_offset
                 WHERE event_similarities.applied_offset < EXCLUDED.applied_offset
-                """, eventA, eventB, similarity.getScore(),
-                Timestamp.from(similarity.getTimestamp()), sourceOffset);
-    }
-
-    public List<Long> recentEvents(long userId, int limit) {
-        return jdbc.query("""
+                """;
+    private static final String RECENT_EVENTS_SQL = """
                 SELECT event_id FROM user_event_interactions
                 WHERE user_id = ?
                 ORDER BY last_interaction_at DESC, event_id ASC
                 LIMIT ?
-                """, (rs, index) -> rs.getLong("event_id"), userId, limit);
-    }
-
-    public Set<Long> interactedEventIds(long userId) {
-        return new HashSet<>(jdbc.query("""
+                """;
+    private static final String INTERACTED_EVENT_IDS_SQL = """
                 SELECT event_id FROM user_event_interactions WHERE user_id = ?
-                """, (rs, index) -> rs.getLong("event_id"), userId));
-    }
-
-    public List<EventScore> relatedEvents(List<Long> seedEvents) {
-        if (seedEvents.isEmpty()) {
-            return List.of();
-        }
-        MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("events", seedEvents);
-        return namedJdbc.query("""
+                """;
+    private static final String RELATED_EVENTS_SQL = """
                 SELECT event_a, event_b, score FROM event_similarities
                 WHERE score > 0 AND (event_a IN (:events) OR event_b IN (:events))
-                """, params, (rs, index) -> new EventScore(
-                rs.getLong("event_a"), rs.getLong("event_b"), rs.getDouble("score")));
-    }
-
-    public List<RecommendedScore> similarEvents(long eventId, long userId, int maxResults) {
-        return jdbc.query("""
+                """;
+    private static final String SIMILAR_EVENTS_SQL = """
                 SELECT CASE WHEN s.event_a = ? THEN s.event_b ELSE s.event_a END AS candidate,
                        s.score
                 FROM event_similarities s
@@ -113,22 +68,8 @@ public class AnalyzerRepository {
                         CASE WHEN s.event_a = ? THEN s.event_b ELSE s.event_a END)
                 ORDER BY s.score DESC, candidate ASC
                 LIMIT ?
-                """, (rs, index) -> new RecommendedScore(
-                rs.getLong("candidate"), rs.getDouble("score")),
-                eventId, eventId, eventId, userId, eventId, maxResults);
-    }
-
-    /** Calculate predictions for all candidates with one PostgreSQL query. */
-    public Map<Long, Double> predictWeights(List<Long> candidateIds, long userId, int neighborCount) {
-        if (candidateIds.isEmpty()) {
-            return Map.of();
-        }
-        MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("candidates", candidateIds)
-                .addValue("userId", userId)
-                .addValue("neighbors", neighborCount);
-        Map<Long, Double> result = new HashMap<>();
-        namedJdbc.query("""
+                """;
+    private static final String PREDICT_WEIGHTS_SQL = """
                 WITH candidate_neighbors AS (
                     SELECT s.event_a AS candidate, s.event_b AS neighbor,
                            s.score, i.max_weight
@@ -154,7 +95,87 @@ public class AnalyzerRepository {
                 FROM ranked
                 WHERE neighbor_rank <= :neighbors
                 GROUP BY candidate
-                """, params, rs -> {
+                """;
+    private static final String INTERACTION_TOTALS_SQL = """
+                SELECT event_id, SUM(max_weight) AS total
+                FROM user_event_interactions
+                WHERE event_id IN (:events)
+                GROUP BY event_id
+                """;
+
+    private final JdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate namedJdbc;
+    private final ActionWeights actionWeights;
+
+    public AnalyzerRepository(JdbcTemplate jdbc, NamedParameterJdbcTemplate namedJdbc,
+                              ActionWeights actionWeights) {
+        this.jdbc = jdbc;
+        this.namedJdbc = namedJdbc;
+        this.actionWeights = actionWeights;
+    }
+
+    @Transactional
+    public void upsertAction(UserActionAvro action) {
+        if (action.getUserId() <= 0 || action.getEventId() <= 0 || action.getTimestamp() == null) {
+            throw new IllegalArgumentException("Invalid user action");
+        }
+        double weight = actionWeights.weight(action.getActionType());
+        jdbc.update(UPSERT_ACTION_SQL, action.getUserId(), action.getEventId(), weight,
+                Timestamp.from(action.getTimestamp()));
+    }
+
+    @Transactional
+    public void upsertSimilarity(EventSimilarityAvro similarity, long sourceOffset) {
+        if (sourceOffset < 0) {
+            throw new IllegalArgumentException("Kafka similarity offset must be non-negative");
+        }
+        if (similarity.getEventA() <= 0 || similarity.getEventB() <= 0
+                || similarity.getEventA() == similarity.getEventB()
+                || !Double.isFinite(similarity.getScore())
+                || similarity.getScore() < 0 || similarity.getScore() > 1
+                || similarity.getTimestamp() == null) {
+            throw new IllegalArgumentException("Invalid event similarity");
+        }
+        long eventA = Math.min(similarity.getEventA(), similarity.getEventB());
+        long eventB = Math.max(similarity.getEventA(), similarity.getEventB());
+        jdbc.update(UPSERT_SIMILARITY_SQL, eventA, eventB, similarity.getScore(),
+                Timestamp.from(similarity.getTimestamp()), sourceOffset);
+    }
+
+    public List<Long> recentEvents(long userId, int limit) {
+        return jdbc.query(RECENT_EVENTS_SQL, (rs, index) -> rs.getLong("event_id"), userId, limit);
+    }
+
+    public Set<Long> interactedEventIds(long userId) {
+        return new HashSet<>(jdbc.query(INTERACTED_EVENT_IDS_SQL, (rs, index) -> rs.getLong("event_id"), userId));
+    }
+
+    public List<EventScore> relatedEvents(List<Long> seedEvents) {
+        if (seedEvents.isEmpty()) {
+            return List.of();
+        }
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_EVENTS, seedEvents);
+        return namedJdbc.query(RELATED_EVENTS_SQL, params, (rs, index) -> new EventScore(
+                rs.getLong("event_a"), rs.getLong("event_b"), rs.getDouble("score")));
+    }
+
+    public List<RecommendedScore> similarEvents(long eventId, long userId, int maxResults) {
+        return jdbc.query(SIMILAR_EVENTS_SQL, (rs, index) -> new RecommendedScore(
+                rs.getLong("candidate"), rs.getDouble("score")),
+                eventId, eventId, eventId, userId, eventId, maxResults);
+    }
+
+    public Map<Long, Double> predictWeights(List<Long> candidateIds, long userId, int neighborCount) {
+        if (candidateIds.isEmpty()) {
+            return Map.of();
+        }
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue(PARAM_CANDIDATES, candidateIds)
+                .addValue(PARAM_USER_ID, userId)
+                .addValue(PARAM_NEIGHBORS, neighborCount);
+        Map<Long, Double> result = new HashMap<>();
+        namedJdbc.query(PREDICT_WEIGHTS_SQL, params, rs -> {
             result.put(rs.getLong("candidate"), rs.getDouble("prediction"));
         });
         return result;
@@ -165,14 +186,9 @@ public class AnalyzerRepository {
         if (unique.isEmpty()) {
             return Map.of();
         }
-        MapSqlParameterSource params = new MapSqlParameterSource().addValue("events", unique);
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue(PARAM_EVENTS, unique);
         Map<Long, Double> totals = new HashMap<>();
-        namedJdbc.query("""
-                SELECT event_id, SUM(max_weight) AS total
-                FROM user_event_interactions
-                WHERE event_id IN (:events)
-                GROUP BY event_id
-                """, params, rs -> {
+        namedJdbc.query(INTERACTION_TOTALS_SQL, params, rs -> {
             totals.put(rs.getLong("event_id"), rs.getDouble("total"));
         });
         Map<Long, Double> result = new LinkedHashMap<>();
